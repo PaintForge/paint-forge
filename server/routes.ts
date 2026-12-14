@@ -771,9 +771,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.put("/api/paints/:id", async (req, res) => {
+  app.put("/api/paints/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
-      const paint = await storage.updatePaint(Number(req.params.id), req.body);
+      const id = Number(req.params.id);
+      const existing = Number.isInteger(id) ? await storage.getPaint(id) : undefined;
+      if (!existing || existing.userId !== req.user!.id) {
+        return res.status(404).json({ message: "Paint not found" });
+      }
+      if ("quantity" in req.body && (!Number.isSafeInteger(req.body.quantity) || req.body.quantity < 0)) {
+        return res.status(400).json({ message: "Quantity must be a non-negative whole number" });
+      }
+      const { name, brand, color, type, quantity, status, isWishlist, priority, notes } = req.body;
+      const paint = await storage.updatePaint(id, {
+        ...(name !== undefined && { name }),
+        ...(brand !== undefined && { brand }),
+        ...(color !== undefined && { color }),
+        ...(type !== undefined && { type }),
+        ...(quantity !== undefined && { quantity }),
+        ...(status !== undefined && { status }),
+        ...(isWishlist !== undefined && { isWishlist }),
+        ...(priority !== undefined && { priority }),
+        ...(notes !== undefined && { notes }),
+      });
       if (!paint) {
         return res.status(404).json({ message: "Paint not found" });
       }
@@ -783,9 +802,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete("/api/paints/:id", async (req, res) => {
+  app.delete("/api/paints/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
-      const deleted = await storage.deletePaint(Number(req.params.id));
+      const id = Number(req.params.id);
+      const existing = Number.isInteger(id) ? await storage.getPaint(id) : undefined;
+      if (!existing || existing.userId !== req.user!.id) {
+        return res.status(404).json({ message: "Paint not found" });
+      }
+      const deleted = await storage.deletePaint(id);
       if (!deleted) {
         return res.status(404).json({ message: "Paint not found" });
       }
