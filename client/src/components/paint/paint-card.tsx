@@ -3,24 +3,26 @@ import { Card, CardContent } from "../ui/card";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "../ui/dialog";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../ui/alert-dialog";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "../ui/form";
 import { Input } from "../ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Checkbox } from "../ui/checkbox";
 import { MoreHorizontal, Edit, Trash2, Package, AlertTriangle, CheckCircle, Plus, Minus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { insertPaintSchema, type Paint } from "@shared/schema";
 import { apiRequest } from "../../lib/queryClient";
 import { queryClient } from "../../lib/queryClient";
 import { useToast } from "../../hooks/use-toast";
-import type { z } from "zod";
+import { z } from "zod";
 
 const updatePaintSchema = insertPaintSchema.extend({
   name: insertPaintSchema.shape.name.min(1, "Paint name is required"),
   brand: insertPaintSchema.shape.brand.min(1, "Brand is required"),
   color: insertPaintSchema.shape.color.min(1, "Color is required"),
+  quantity: z.number().int("Enter a whole number").min(0, "Quantity cannot be negative"),
 });
 
 type UpdatePaintForm = z.infer<typeof updatePaintSchema>;
@@ -34,9 +36,13 @@ interface PaintCardProps {
 
 export default function PaintCard({ paint, isSelected = false, onSelect, showSelection = false }: PaintCardProps) {
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
-  const [isEditingQty, setIsEditingQty] = useState(false);
-  const [editQtyValue, setEditQtyValue] = useState("");
+  const [editQtyValue, setEditQtyValue] = useState(String(paint.quantity ?? 0));
+  const [pendingZeroChange, setPendingZeroChange] = useState<{ quantity: number } | UpdatePaintForm | null>(null);
   const { toast } = useToast();
+
+  useEffect(() => {
+    setEditQtyValue(String(paint.quantity ?? 0));
+  }, [paint.quantity]);
 
   const updatePaintMutation = useMutation({
     mutationFn: async (data: UpdatePaintForm) => {
@@ -47,6 +53,7 @@ export default function PaintCard({ paint, isSelected = false, onSelect, showSel
       queryClient.invalidateQueries({ queryKey: ["/api/paints"] });
       queryClient.invalidateQueries({ queryKey: ["/api/inventory/stats"] });
       setIsEditDialogOpen(false);
+      setPendingZeroChange(null);
       toast({
         title: "Paint updated",
         description: "Paint information has been updated successfully.",
@@ -68,9 +75,12 @@ export default function PaintCard({ paint, isSelected = false, onSelect, showSel
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/paints"] });
       queryClient.invalidateQueries({ queryKey: ["/api/inventory/stats"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/projects"] });
+      setPendingZeroChange(null);
+      setIsEditDialogOpen(false);
       toast({
         title: "Paint deleted",
-        description: "Paint has been removed from your inventory.",
+        description: "Paint and any project recipe links have been removed.",
       });
     },
     onError: () => {
@@ -90,6 +100,7 @@ export default function PaintCard({ paint, isSelected = false, onSelect, showSel
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/paints"] });
       queryClient.invalidateQueries({ queryKey: ["/api/inventory/stats"] });
+      setPendingZeroChange(null);
     },
     onError: () => {
       toast({
@@ -100,16 +111,25 @@ export default function PaintCard({ paint, isSelected = false, onSelect, showSel
     },
   });
 
-  const incrementQuantity = () => {
-    const newQuantity = (paint.quantity || 0) + 1;
+  const requestQuantityChange = (newQuantity: number) => {
+    if (!Number.isSafeInteger(newQuantity) || newQuantity < 0) {
+      toast({ title: "Invalid quantity", description: "Enter a whole number of 0 or more.", variant: "destructive" });
+      return;
+    }
+    if (newQuantity === (paint.quantity ?? 0)) return;
+    if (newQuantity === 0 && (paint.quantity ?? 0) > 0) {
+      setPendingZeroChange({ quantity: 0 });
+      return;
+    }
     updateQuantityMutation.mutate(newQuantity);
   };
 
-  const decrementQuantity = () => {
-    const currentQuantity = paint.quantity || 0;
-    if (currentQuantity > 0) {
-      updateQuantityMutation.mutate(currentQuantity - 1);
+  const saveQuantity = () => {
+    if (!/^\d+$/.test(editQtyValue.trim())) {
+      toast({ title: "Invalid quantity", description: "Enter a whole number of 0 or more.", variant: "destructive" });
+      return;
     }
+    requestQuantityChange(Number(editQtyValue.trim()));
   };
 
   const form = useForm<UpdatePaintForm>({
@@ -119,18 +139,40 @@ export default function PaintCard({ paint, isSelected = false, onSelect, showSel
       brand: paint.brand,
       color: paint.color,
       type: paint.type,
-      quantity: paint.quantity || 100,
+      quantity: paint.quantity ?? 0,
       status: paint.status,
       userId: paint.userId || 1,
     },
   });
 
+  useEffect(() => {
+    if (isEditDialogOpen) {
+      form.reset({
+        ...paint,
+        quantity: paint.quantity ?? 0,
+      });
+    }
+  }, [isEditDialogOpen, paint, form]);
+
   const onSubmit = (data: UpdatePaintForm) => {
+    if (data.quantity === 0 && (paint.quantity ?? 0) > 0) {
+      setPendingZeroChange(data);
+      return;
+    }
     updatePaintMutation.mutate(data);
   };
 
+  const keepPaintAtZero = () => {
+    if (!pendingZeroChange) return;
+    if ("name" in pendingZeroChange) {
+      updatePaintMutation.mutate(pendingZeroChange);
+    } else {
+      updateQuantityMutation.mutate(0);
+    }
+  };
+
   const handleDelete = () => {
-    if (confirm("Are you sure you want to delete this paint?")) {
+    if (confirm("Delete this paint from your inventory? It will also be removed from any project recipes that use it.")) {
       deletePaintMutation.mutate();
     }
   };
@@ -139,7 +181,7 @@ export default function PaintCard({ paint, isSelected = false, onSelect, showSel
 
   return (
     <>
-      <Card className="glass-morphism group hover:forge-glow transition-all cursor-pointer" onClick={() => setIsEditDialogOpen(true)}>
+      <Card className="glass-morphism group hover:forge-glow transition-all">
         <CardContent className="p-4">
           <div className="flex items-start justify-between mb-3">
             {showSelection && (
@@ -187,64 +229,48 @@ export default function PaintCard({ paint, isSelected = false, onSelect, showSel
             </Button>
           </div>
 
-          <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
+          <div className="space-y-2">
 
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-medium">Quantity:</span>
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="outline"
-                  size="sm"
-                  className="h-8 w-8 p-0 border-orange-500/20 hover:bg-orange-500/10"
-                  onClick={decrementQuantity}
-                  disabled={updateQuantityMutation.isPending || (paint.quantity || 0) <= 0}
+                  type="button"
+                  className="h-11 w-11 p-0 border-orange-500/40 hover:bg-orange-500/10"
+                  aria-label={`Decrease ${paint.name} quantity`}
+                  onClick={() => requestQuantityChange((paint.quantity ?? 0) - 1)}
+                  disabled={updateQuantityMutation.isPending || deletePaintMutation.isPending || (paint.quantity ?? 0) <= 0}
                 >
-                  <Minus className="w-3 h-3" />
+                  <Minus className="w-5 h-5" />
                 </Button>
-                {isEditingQty ? (
-                  <input
-                    type="number"
-                    min="0"
-                    value={editQtyValue}
-                    autoFocus
-                    className="w-12 text-center text-lg font-semibold bg-transparent border-b-2 border-orange-500 outline-none text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                    onChange={(e) => setEditQtyValue(e.target.value)}
-                    onBlur={() => {
-                      const parsed = parseInt(editQtyValue, 10);
-                      if (!isNaN(parsed) && parsed >= 0 && parsed !== (paint.quantity || 0)) {
-                        updateQuantityMutation.mutate(parsed);
-                      }
-                      setIsEditingQty(false);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                      if (e.key === "Escape") {
-                        setEditQtyValue(String(paint.quantity || 0));
-                        setIsEditingQty(false);
-                      }
-                    }}
-                  />
-                ) : (
-                  <span
-                    className="text-lg font-semibold min-w-[2rem] text-center cursor-text hover:text-orange-400 transition-colors"
-                    onClick={() => {
-                      setEditQtyValue(String(paint.quantity || 0));
-                      setIsEditingQty(true);
-                    }}
-                    title="Click to edit quantity"
-                  >
-                    {paint.quantity || 0}
-                  </span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min="0"
+                  step="1"
+                  aria-label={`${paint.name} quantity`}
+                  value={editQtyValue}
+                  disabled={updateQuantityMutation.isPending || deletePaintMutation.isPending}
+                  onChange={(e) => setEditQtyValue(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") saveQuantity(); }}
+                  className="h-11 w-16 rounded-md border border-orange-500/40 bg-background text-center text-base font-semibold text-white"
+                />
+                <Button
+                  variant="outline"
+                  type="button"
+                  className="h-11 w-11 p-0 border-orange-500/40 hover:bg-orange-500/10"
+                  aria-label={`Increase ${paint.name} quantity`}
+                  onClick={() => requestQuantityChange((paint.quantity ?? 0) + 1)}
+                  disabled={updateQuantityMutation.isPending || deletePaintMutation.isPending}
+                >
+                  <Plus className="w-5 h-5" />
+                </Button>
+                {editQtyValue !== String(paint.quantity ?? 0) && (
+                  <Button type="button" size="sm" className="h-11 bg-orange-500 text-black hover:bg-orange-600" onClick={saveQuantity} disabled={updateQuantityMutation.isPending}>
+                    Save
+                  </Button>
                 )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 w-8 p-0 border-orange-500/20 hover:bg-orange-500/10"
-                  onClick={incrementQuantity}
-                  disabled={updateQuantityMutation.isPending}
-                >
-                  <Plus className="w-3 h-3" />
-                </Button>
               </div>
             </div>
           </div>
@@ -357,7 +383,7 @@ export default function PaintCard({ paint, isSelected = false, onSelect, showSel
                         type="number" 
                         min="0" 
                         placeholder="1"
-                        value={field.value || ""}
+                         value={field.value ?? ""}
                         onChange={(e) => field.onChange(Number(e.target.value))}
                       />
                     </FormControl>
@@ -392,6 +418,25 @@ export default function PaintCard({ paint, isSelected = false, onSelect, showSel
           </Form>
         </DialogContent>
       </Dialog>
+      <AlertDialog open={pendingZeroChange !== null} onOpenChange={(open) => { if (!open) setPendingZeroChange(null); }}>
+        <AlertDialogContent className="border-orange-500/30 bg-[#151515] text-white">
+          <AlertDialogHeader>
+            <AlertDialogTitle>What should happen to {paint.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Its quantity is going to 0. Keep it in your inventory at 0, or delete it? Deleting also removes this paint from any project recipes that use it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2">
+            <AlertDialogCancel disabled={updateQuantityMutation.isPending || updatePaintMutation.isPending || deletePaintMutation.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction className="bg-orange-500 text-black hover:bg-orange-600" onClick={(event) => { event.preventDefault(); keepPaintAtZero(); }} disabled={updateQuantityMutation.isPending || updatePaintMutation.isPending || deletePaintMutation.isPending}>
+              Keep at 0
+            </AlertDialogAction>
+            <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" onClick={(event) => { event.preventDefault(); deletePaintMutation.mutate(); }} disabled={deletePaintMutation.isPending || updateQuantityMutation.isPending || updatePaintMutation.isPending}>
+              Delete Paint
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
